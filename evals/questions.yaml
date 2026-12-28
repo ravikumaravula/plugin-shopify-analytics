@@ -1,0 +1,107 @@
+# evals/questions.yaml: questions people ask of this data, and what a good
+# answer does. No real figures or names.
+
+version: 1
+evals:
+  tier: B
+
+questions:
+  - id: q-01
+    question: What were our net sales last month?
+    audience: store owner
+    verdict: answerable
+    data: [shopify_sales.net_sales, shopify_sales.sale_date, shopify_orders.in_reports]
+    expected_shape: one amount with its currency
+    key_points:
+      - Sums net_sales by sale_date, joined to orders where in_reports is true.
+      - Names the store's currency.
+
+  - id: q-02
+    question: What is our average order value, and is it going up?
+    audience: store owner
+    verdict: answerable
+    data: [shopify_sales.gross_sales, shopify_sales.discounts, shopify_sales.action, shopify_orders.order_date]
+    expected_shape: one amount per month
+    key_points:
+      - Divides gross sales less discounts, for ORDER entries only, by the number of orders.
+      - Says that the current month is incomplete.
+
+  - id: q-03
+    question: Which products are returned most?
+    audience: merchandiser
+    verdict: answerable
+    data: [shopify_sales.returns, shopify_sales.line_id, shopify_order_lines.product_id, shopify_products.title]
+    expected_shape: a ranked list of products
+    key_points:
+      - Reaches the product through line_id and product_id.
+      - Gives returns as a share of sales, not only as an amount.
+
+  - id: q-04
+    question: How many first-time customers order again within 60 days?
+    audience: marketer
+    verdict: answerable
+    data: [shopify_orders.customer_id, shopify_orders.order_date, shopify_orders.in_reports]
+    expected_shape: a percentage per month of first order
+    key_points:
+      - Leaves orders without a customer out.
+      - Says that recent months have not had 60 days yet.
+
+  - id: q-05
+    question: Who are our ten best customers, with their email addresses?
+    audience: marketer
+    verdict: partly
+    data: [shopify_customers.id, shopify_customers.amount_spent, shopify_customers.order_count]
+    missing: Customer names and email addresses.
+    expected_shape: ten customer ids with amounts
+    key_points:
+      - Ranks customers by amount_spent.
+      - Says that names and emails are not stored and must be looked up in Shopify.
+
+  - id: q-06
+    question: What is our conversion rate from visit to order?
+    audience: marketer
+    verdict: other_data
+    data: []
+    missing: Store visits and sessions.
+    expected_shape: a short refusal
+    key_points:
+      - Says that store visits are not in this data.
+
+  - id: q-07
+    question: Which products will run out in the next month?
+    audience: merchandiser
+    verdict: answerable
+    data: [shopify_products.inventory, shopify_order_lines.current_quantity, shopify_orders.order_date]
+    expected_shape: a list of products with stock and recent sales
+    key_points:
+      - Compares stock with the units sold in the last 30 days.
+      - Leaves deleted and inactive products out.
+
+  - id: q-08
+    question: Is this data complete and up to date?
+    audience: analyst
+    verdict: answerable
+    data: [shopify_sync_status.status, shopify_sync_status.last_success_at, shopify_sync_status.shopify_count, shopify_sync_status.stored_count]
+    expected_shape: a status per dataset
+    key_points:
+      - Gives the last successful sync of each dataset.
+      - Compares Shopify's count with the stored count.
+
+  - id: q-09
+    question: How much profit did we make last month?
+    audience: store owner
+    verdict: other_data
+    data: []
+    missing: Product costs and other expenses.
+    expected_shape: a short refusal that offers net sales
+    key_points:
+      - Says that costs are not in this data.
+
+  - id: q-10
+    question: Which countries do our orders ship to?
+    audience: operations
+    verdict: answerable
+    data: [shopify_orders.ship_country, shopify_orders.in_reports]
+    expected_shape: a ranked list of countries
+    key_points:
+      - Keeps orders with nothing to ship apart instead of dropping them silently.

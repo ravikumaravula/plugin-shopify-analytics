@@ -1,0 +1,288 @@
+# plugin.yaml: shopify-analytics
+#
+# Copies a Shopify store's orders, sales, customers and products into NousViz's
+# Postgres and shows sales, product and customer dashboards.
+
+name: shopify-analytics
+display_name: Shopify Analytics
+version: 0.1.0
+description: >
+  Shopify sales analytics in NousViz. Connect a store and the plugin syncs its
+  orders, sales ledger, customers and products, then shows net sales, orders,
+  average order value, returns, best sellers and repeat customers, using
+  Shopify's own report definitions. Read-only; no customer names or emails.
+
+license: MIT
+icon: shopping-bag
+category: analytics
+tags: [shopify, ecommerce, sales, orders, products, customers, analytics]
+visibility: public
+
+publisher:
+  slug: ravikumaravula
+  name: Ravi Kumar Avula
+
+repository: https://github.com/ravikumaravula/plugin-shopify-analytics
+
+requires:
+  postgres: true
+
+connections:
+  - name: shopify
+    type: api_key
+    required: true
+    label: Shopify store
+    description: >
+      An app installed on the store with read access. Fill in the client ID and
+      client secret of a Dev Dashboard app, or the access token of an older
+      custom app. The plugin only reads.
+    fields:
+      - name: shop_domain
+        label: Store domain
+        type: text
+        required: true
+        description: The address ending in .myshopify.com, for example my-store.myshopify.com.
+      - name: client_id
+        label: Client ID
+        type: text
+        required: false
+        description: Dev Dashboard, your app, Settings. The app must belong to the same Shopify organization as the store.
+      - name: client_secret
+        label: Client secret
+        type: password
+        secret: true
+        required: false
+        description: Stored encrypted. On the same page as the client ID.
+      - name: access_token
+        label: Admin API access token (older custom apps only)
+        type: password
+        secret: true
+        required: false
+        description: >
+          Stored encrypted. Only for a custom app made in the Shopify admin,
+          which has a permanent token. Leave empty when you use a client ID and
+          secret; those are used first.
+
+settings:
+  - name: sync_orders
+    label: Sync orders and sales
+    type: select
+    default: "yes"
+    options: ["yes", "no"]
+    description: Needed for every sales figure. A dataset that is off is not requested from Shopify.
+  - name: sync_customers
+    label: Sync customers
+    type: select
+    default: "yes"
+    options: ["yes", "no"]
+    description: Country, order count and amount spent per customer. No names, emails, phones or addresses.
+  - name: sync_products
+    label: Sync products
+    type: select
+    default: "yes"
+    options: ["yes", "no"]
+    description: Products and their variants, with price and stock.
+  - name: include_test_orders
+    label: Count test orders
+    type: select
+    default: auto
+    options: ["auto", "yes", "no"]
+    description: >
+      auto leaves test orders out of the figures, as Shopify's reports do,
+      except on a development store, where every order is a test order.
+  - name: full_refresh_days
+    label: Full refresh every (days)
+    type: number
+    default: 7
+    description: >
+      Between full refreshes a sync fetches only what changed. Only a full
+      refresh notices records deleted in Shopify. 0 turns it off; 90 is the most.
+
+databases:
+  postgres:
+    table_prefix: shopify_
+    tables:
+      - shopify_orders
+      - shopify_order_lines
+      - shopify_sales
+      - shopify_customers
+      - shopify_products
+      - shopify_variants
+      - shopify_sync_status
+      - shopify_sync_state
+
+navigation:
+  - label: Sales
+    path: /plugin/shopify-analytics/overview
+    icon: LayoutDashboard
+  - label: Products
+    path: /plugin/shopify-analytics/products
+    icon: Gift
+  - label: Customers
+    path: /plugin/shopify-analytics/customers
+    icon: Users
+  - label: Data health
+    path: /plugin/shopify-analytics/health
+    icon: Activity
+
+dashboards:
+  - name: overview
+    label: Sales
+    file: dashboards/overview.yaml
+  - name: products
+    label: Products
+    file: dashboards/products.yaml
+  - name: customers
+    label: Customers
+    file: dashboards/customers.yaml
+  - name: health
+    label: Data health
+    file: dashboards/health.yaml
+
+sync:
+  script: src/shopify_analytics_sync.py
+  schedule: "35 */6 * * *"
+  supports_incremental: false     # the plugin keeps its own position per dataset
+  execution_mode: async
+  concurrency_policy: skip_if_running
+  timeout_seconds: 3600
+
+hooks:
+  on_credentials_saved: hooks.lifecycle:on_credentials_saved
+
+permissions:
+  default: read
+  routes:
+    - method: POST
+      level: configure
+
+actions:
+  - id: test_connection
+    label: Test connection
+    slot: settings_tab_footer
+    style: secondary
+    icon: check-circle
+    endpoint: POST /api/plugins/shopify-analytics/test-connection
+    disabled_when: no_credentials
+
+  - id: run_sync
+    label: Run sync
+    slot: settings_tab_footer
+    style: primary
+    icon: download
+    endpoint: POST /api/plugins/shopify-analytics/sync-now
+    disabled_when: sync_in_progress
+
+  - id: full_resync
+    label: Full resync
+    slot: settings_tab_footer
+    style: secondary
+    icon: refresh-cw
+    endpoint: POST /api/plugins/shopify-analytics/full-resync
+    confirm: >
+      Read every record from Shopify again? Rows are updated in place, and
+      records deleted in Shopify leave the figures.
+    disabled_when: sync_in_progress
+
+setup_checklist:
+  show_until: all_done
+  items:
+    - id: save_credentials
+      label: Fill in the store domain and the app's client ID and secret below
+      done_if: credentials_saved
+    - id: test_connection
+      label: Click "Test connection" to see which data the app may read
+      done_if: last_test_success
+    - id: first_sync
+      label: Click "Run sync" for the first sync
+      done_if: first_sync_success
+    - id: schedule_live
+      label: Confirm the 6-hourly sync is scheduled
+      done_if: schedule_active
+
+
+# ── Datasets (generated from semantics.yaml — do not edit) ──
+datasets:
+- name: shopify_orders
+  label: Orders
+  description: |-
+    Every order with its date, status, channel, shipping country and amounts.
+
+    Keep only rows where in_reports is true: that leaves out deleted orders and, on a live store, test orders. Canceled and unpaid orders stay in, as in Shopify's reports. Count orders by order_date. For sales, returns or taxes use shopify_sales, not the amounts here: these describe the order as a whole, not when money moved.
+  grain: one row per order
+  semantic_type: fact
+  db: postgres
+  freshness:
+    updates: on_sync
+    lag: 6h
+    partial_latest: day
+- name: shopify_order_lines
+  label: Order lines
+  description: |-
+    The products on each order, with quantity and price.
+
+    Join shopify_orders on order_id and keep only in_reports orders. title, sku and vendor are as they were when the order was placed. For revenue per product join shopify_sales on line_id.
+  grain: one row per line of an order
+  semantic_type: fact
+  db: postgres
+  freshness:
+    updates: on_sync
+    lag: 6h
+    partial_latest: day
+- name: shopify_sales
+  label: Sales ledger
+  description: |-
+    What each order added to or took off sales, and on which day. The source of every sales figure.
+
+    Join shopify_orders on order_id and keep only in_reports orders, then sum a column by sale_date. net_sales = gross_sales - discounts - returns, and total_sales = net_sales + shipping + fees + taxes. returns is positive for money given back. Gift cards and tips have zeros in all of these columns. Average order value is sum(gross_sales - discounts) where action is ORDER, divided by the number of orders. Do not sum total_amount for sales: it includes gift cards and tips.
+  grain: one row per ledger entry of an order
+  semantic_type: fact
+  db: postgres
+  freshness:
+    updates: on_sync
+    lag: 6h
+    partial_latest: day
+- name: shopify_customers
+  label: Customers
+  description: |-
+    Every customer by id, with country, number of orders and amount spent. No personal details.
+
+    Leave out rows where is_deleted is true. A customer can have no orders: use order_count above 0 for buyers. order_count and amount_spent are Shopify's own lifetime totals and can cover orders this plugin cannot see.
+  grain: one row per customer
+  semantic_type: dimension
+  db: postgres
+- name: shopify_products
+  label: Products
+  description: |-
+    The store's catalogue, with status, type, vendor and stock.
+
+    Leave out rows where is_deleted is true. Only products with status ACTIVE are for sale. inventory can be negative when a product is oversold, and means nothing for products whose stock is not tracked.
+  grain: one row per product
+  semantic_type: dimension
+  db: postgres
+- name: shopify_variants
+  label: Product variants
+  description: |-
+    The variants of each product, such as sizes and colours, with price and stock.
+
+    Join shopify_products on product_id, and leave out variants of deleted products.
+  grain: one row per product variant
+  semantic_type: dimension
+  db: postgres
+- name: shopify_sync_status
+  label: Sync status
+  description: |-
+    How each dataset's last sync went, and its record count against Shopify's own.
+
+    Look here first when figures seem wrong or old. Not business data.
+  grain: one row per dataset
+  semantic_type: operational
+  db: postgres
+- name: shopify_sync_state
+  label: Sync state
+  description: The plugin's own bookkeeping, which is the connected store and each dataset's position.
+    Not business data.
+  grain: one row per checkpoint
+  semantic_type: operational
+  db: postgres
+# ── End of generated datasets ──

@@ -1,0 +1,8 @@
+# For the tests and the demo only. The plugin itself needs nothing beyond NousViz.
+fastapi
+graphql-core>=3.2
+httpx>=0.27
+psycopg2-binary
+pytest
+pyyaml
+ruff

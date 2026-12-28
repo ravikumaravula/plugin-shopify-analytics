@@ -1,0 +1,66 @@
+# Data health: whether the synced data can be trusted, and what to do if not.
+name: health
+label: Data health
+db_engine: postgres
+refresh_seconds: 60
+
+widgets:
+  - type: table
+    position: { row: 1, col: 1, width: 12 }
+    config:
+      title: Datasets, and how many records Shopify has against how many are stored
+      fallback_empty: true
+      custom_sql: >
+        SELECT dataset, status, message, mode, rows_read, checked_period, shopify_count, stored_count,
+               to_char(last_success_at, 'DD Mon YYYY HH24:MI TZ') AS last_success
+        FROM shopify_sync_status ORDER BY dataset
+      columns:
+        - { field: dataset, label: Dataset }
+        - { field: status, label: Status }
+        - { field: message, label: What to know }
+        - { field: last_success, label: Last success }
+        - { field: mode, label: Last read }
+        - { field: rows_read, label: Rows read, format: number }
+        - { field: checked_period, label: Records compared }
+        - { field: shopify_count, label: In Shopify, format: number }
+        - { field: stored_count, label: Stored, format: number }
+
+  - type: table
+    position: { row: 2, col: 1, width: 12 }
+    config:
+      title: Store
+      fallback_empty: true
+      custom_sql: >
+        SELECT value->>'name' AS name, value->>'domain' AS domain, value->>'currency' AS currency,
+               value->>'time_zone' AS time_zone,
+               (SELECT to_char(min(order_date), 'DD Mon YYYY') FROM shopify_orders WHERE in_reports) AS first_order,
+               (SELECT count(*) FROM shopify_orders WHERE NOT in_reports AND NOT is_deleted) AS test_orders,
+               (SELECT count(*) FROM shopify_orders WHERE is_deleted) AS deleted_orders
+        FROM shopify_sync_state WHERE key = 'shop'
+      columns:
+        - { field: name, label: Store }
+        - { field: domain, label: Domain }
+        - { field: currency, label: Currency of all amounts }
+        - { field: time_zone, label: Time zone of all days }
+        - { field: first_order, label: Orders since }
+        - { field: test_orders, label: Test orders left out, format: number }
+        - { field: deleted_orders, label: Deleted orders left out, format: number }
+
+  - type: table
+    position: { row: 3, col: 1, width: 12 }
+    config:
+      title: Orders whose sales entries do not add up to the order's current total (should be empty)
+      fallback_empty: true
+      custom_sql: >
+        SELECT name, to_char(order_date, 'DD Mon YYYY') AS order_date, financial_status,
+               round(ledger_total, 2) AS ledger_total, round(current_total, 2) AS current_total,
+               round(ledger_total - current_total, 2) AS difference
+        FROM shopify_orders WHERE in_reports AND abs(ledger_total - current_total) >= 0.01
+        ORDER BY abs(ledger_total - current_total) DESC LIMIT 50
+      columns:
+        - { field: name, label: Order }
+        - { field: order_date, label: Date }
+        - { field: financial_status, label: Payment status }
+        - { field: ledger_total, label: Sales entries, format: number }
+        - { field: current_total, label: Order total, format: number }
+        - { field: difference, label: Difference, format: number }

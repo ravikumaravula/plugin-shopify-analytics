@@ -1,0 +1,33 @@
+# metrics.yaml: certified figures over one table each. Sales figures need a join
+# to shopify_orders (to leave out test and deleted orders), so they live in
+# dashboards/overview.yaml.
+
+version: 1
+metrics:
+  - id: order_count
+    label: Orders
+    description: The number of orders that count in reports.
+    sql: "count(*) FILTER (WHERE in_reports)"
+    table: shopify_orders
+    db: postgres
+    unit: count
+    caveat: Includes canceled and unpaid orders, as Shopify's reports do.
+    certified: true
+
+  - id: buyer_count
+    label: Customers with an order
+    description: The number of customers with at least one order.
+    sql: "count(*) FILTER (WHERE NOT is_deleted AND order_count > 0)"
+    table: shopify_customers
+    db: postgres
+    unit: count
+    certified: true
+
+  - id: active_product_count
+    label: Active products
+    description: The number of products for sale.
+    sql: "count(*) FILTER (WHERE NOT is_deleted AND status = 'ACTIVE')"
+    table: shopify_products
+    db: postgres
+    unit: count
+    certified: true

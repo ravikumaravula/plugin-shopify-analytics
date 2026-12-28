@@ -1,0 +1,97 @@
+# Products: what sells, what comes back and what is running out.
+name: products
+label: Products
+db_engine: postgres
+refresh_seconds: 300
+
+widgets:
+  - type: kpi
+    position: { row: 1, col: 1, width: 3 }
+    config:
+      label: Active products
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT count(*) AS value FROM shopify_products WHERE NOT is_deleted AND status = 'ACTIVE'
+
+  - type: kpi
+    position: { row: 1, col: 2, width: 3 }
+    config:
+      label: Units sold, less returns (30 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(sum(s.quantity), 0) AS value
+        FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+        WHERE o.in_reports AND s.line_type = 'PRODUCT' AND s.action IN ('ORDER', 'RETURN')
+          AND s.sale_date > CURRENT_DATE - 30
+
+  - type: kpi
+    position: { row: 1, col: 3, width: 3 }
+    config:
+      label: Active products without a sale (90 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT count(*) AS value FROM shopify_products p
+        WHERE NOT p.is_deleted AND p.status = 'ACTIVE'
+          AND NOT EXISTS (SELECT 1 FROM shopify_order_lines l JOIN shopify_orders o ON o.id = l.order_id
+                          WHERE l.product_id = p.id AND o.in_reports AND o.order_date > CURRENT_DATE - 90)
+
+  - type: kpi
+    position: { row: 1, col: 4, width: 3 }
+    config:
+      label: Active products out of stock
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT count(*) AS value FROM shopify_products
+        WHERE NOT is_deleted AND status = 'ACTIVE' AND inventory <= 0
+
+  - type: table
+    position: { row: 2, col: 1, width: 12 }
+    config:
+      title: Best sellers (90 days, top 25)
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(p.title, min(l.title)) AS product, max(p.product_type) AS product_type,
+               sum(s.quantity) FILTER (WHERE s.action IN ('ORDER', 'RETURN')) AS units,
+               round(sum(s.gross_sales), 2) AS gross_sales, round(sum(s.discounts), 2) AS discounts,
+               round(sum(s.returns), 2) AS returns, round(sum(s.net_sales), 2) AS net_sales,
+               max(p.inventory) AS inventory
+        FROM shopify_sales s
+        JOIN shopify_orders o ON o.id = s.order_id
+        JOIN shopify_order_lines l ON l.id = s.line_id
+        LEFT JOIN shopify_products p ON p.id = l.product_id
+        WHERE o.in_reports AND s.line_type = 'PRODUCT' AND s.sale_date > CURRENT_DATE - 90
+        GROUP BY p.id, p.title, CASE WHEN p.id IS NULL THEN l.title END
+        ORDER BY net_sales DESC LIMIT 25
+      columns:
+        - { field: product, label: Product }
+        - { field: product_type, label: Type }
+        - { field: units, label: Units, format: number }
+        - { field: gross_sales, label: Gross sales, format: number }
+        - { field: discounts, label: Discounts, format: number }
+        - { field: returns, label: Returns, format: number }
+        - { field: net_sales, label: Net sales, format: number }
+        - { field: inventory, label: In stock, format: number }
+
+  - type: table
+    position: { row: 3, col: 1, width: 12 }
+    config:
+      title: Running out (less than 30 days of stock at the last 30 days' pace)
+      fallback_empty: true
+      custom_sql: >
+        SELECT p.title AS product, p.inventory, t.units, floor(p.inventory * 30.0 / t.units) AS days_left
+        FROM shopify_products p
+        JOIN (SELECT l.product_id, sum(l.current_quantity) AS units
+              FROM shopify_order_lines l JOIN shopify_orders o ON o.id = l.order_id
+              WHERE o.in_reports AND o.order_date > CURRENT_DATE - 30
+              GROUP BY 1 HAVING sum(l.current_quantity) > 0) t ON t.product_id = p.id
+        WHERE NOT p.is_deleted AND p.status = 'ACTIVE' AND p.inventory < t.units
+        ORDER BY days_left, t.units DESC LIMIT 25
+      columns:
+        - { field: product, label: Product }
+        - { field: inventory, label: In stock, format: number }
+        - { field: units, label: Sold in 30 days, format: number }
+        - { field: days_left, label: Days left, format: number }

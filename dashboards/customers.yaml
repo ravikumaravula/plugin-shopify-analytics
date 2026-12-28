@@ -1,0 +1,107 @@
+# Customers: new against returning, and how many come back. Customers are
+# counted by id only; no personal data is stored.
+name: customers
+label: Customers
+db_engine: postgres
+refresh_seconds: 300
+
+widgets:
+  - type: kpi
+    position: { row: 1, col: 1, width: 3 }
+    config:
+      label: Customers
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT count(*) AS value FROM shopify_customers WHERE NOT is_deleted
+
+  - type: kpi
+    position: { row: 1, col: 2, width: 3 }
+    config:
+      label: New customers (30 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT count(*) AS value FROM shopify_customers
+        WHERE NOT is_deleted AND created_at >= CURRENT_DATE - 29
+
+  - type: kpi
+    position: { row: 1, col: 3, width: 3 }
+    config:
+      label: Buyers with 2 or more orders
+      format: percent
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(round(100.0 * count(*) FILTER (WHERE order_count > 1)
+                              / nullif(count(*) FILTER (WHERE order_count > 0), 0), 1), 0) AS value
+        FROM shopify_customers WHERE NOT is_deleted
+
+  - type: kpi
+    position: { row: 1, col: 4, width: 3 }
+    config:
+      label: Average spent per buyer
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(round(avg(amount_spent), 2), 0) AS value
+        FROM shopify_customers WHERE NOT is_deleted AND order_count > 0
+
+  - type: stacked_bar_chart
+    position: { row: 2, col: 1, width: 12 }
+    config:
+      title: Orders per week from new and returning customers (26 weeks)
+      fallback_empty: true
+      custom_sql: >
+        WITH numbered AS (
+          SELECT order_date, row_number() OVER (PARTITION BY customer_id ORDER BY processed_at, id) AS nth
+          FROM shopify_orders WHERE in_reports AND customer_id IS NOT NULL)
+        SELECT to_char(date_trunc('week', order_date), 'DD Mon') AS week,
+               count(*) FILTER (WHERE nth = 1) AS new_customers,
+               count(*) FILTER (WHERE nth > 1) AS returning_customers
+        FROM numbered WHERE order_date >= date_trunc('week', CURRENT_DATE) - interval '25 weeks'
+        GROUP BY date_trunc('week', order_date) ORDER BY date_trunc('week', order_date)
+      x: week
+      y: [new_customers, returning_customers]
+      labels: [New, Returning]
+
+  - type: table
+    position: { row: 3, col: 1, width: 12 }
+    config:
+      title: Do new customers come back? By month of first order (blank until the period has passed)
+      fallback_empty: true
+      custom_sql: >
+        WITH first_order AS (
+          SELECT customer_id, min(order_date) AS first_date
+          FROM shopify_orders WHERE in_reports AND customer_id IS NOT NULL GROUP BY 1),
+        next_order AS (
+          SELECT f.customer_id, f.first_date, min(o.order_date) - f.first_date AS days
+          FROM first_order f
+          LEFT JOIN shopify_orders o
+                 ON o.customer_id = f.customer_id AND o.in_reports AND o.order_date > f.first_date
+          GROUP BY 1, 2)
+        SELECT to_char(date_trunc('month', first_date), 'YYYY-MM') AS month, count(*) AS customers,
+               CASE WHEN max(first_date) + 30 < CURRENT_DATE
+                    THEN round(100.0 * count(*) FILTER (WHERE days <= 30) / count(*), 1) END AS within_30,
+               CASE WHEN max(first_date) + 60 < CURRENT_DATE
+                    THEN round(100.0 * count(*) FILTER (WHERE days <= 60) / count(*), 1) END AS within_60,
+               CASE WHEN max(first_date) + 90 < CURRENT_DATE
+                    THEN round(100.0 * count(*) FILTER (WHERE days <= 90) / count(*), 1) END AS within_90
+        FROM next_order GROUP BY 1 ORDER BY 1 DESC LIMIT 12
+      columns:
+        - { field: month, label: First order }
+        - { field: customers, label: Customers, format: number }
+        - { field: within_30, label: Again within 30 days, format: percent }
+        - { field: within_60, label: Within 60 days, format: percent }
+        - { field: within_90, label: Within 90 days, format: percent }
+
+  - type: bar_chart
+    position: { row: 4, col: 1, width: 12 }
+    config:
+      title: Customers by country (top 10)
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(country, 'Unknown') AS country, count(*) AS customers
+        FROM shopify_customers WHERE NOT is_deleted GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+      x: country
+      y: [customers]
+      labels: [Customers]

@@ -1,0 +1,269 @@
+# semantics.yaml: what this plugin's data means, for the data catalog and for
+# assistants that query it. The `datasets:` block of plugin.yaml is generated
+# from this file:
+#   python -m nousviz_sdk.semantics check .
+#   python -m nousviz_sdk.semantics build-comments . --update-manifest
+
+version: 1
+plugin: shopify-analytics
+display_name: Shopify Analytics
+
+purpose: >
+  A copy of one Shopify store's orders, sales ledger, customers and products, kept up to date by the sync.
+  Used to report on sales, returns, best sellers and repeat customers with Shopify's own definitions.
+
+entities:
+  order:
+    key: shopify_orders.id
+    meaning: One order placed in the store, through any channel.
+  sale:
+    key: shopify_sales.id
+    meaning: One entry of an order's ledger, such as a product sold, shipping charged or a product returned.
+    notes: An order gets more entries when it is edited, returned or refunded. Each has its own date.
+  customer:
+    key: shopify_customers.id
+    meaning: A customer account or guest buyer in the store.
+    notes: Known by id only. Names, emails, phones and addresses are not stored.
+  product:
+    key: shopify_products.id
+    meaning: A product in the store's catalogue, with one or more variants.
+
+vocabulary:
+  units:
+    money_native: An amount in the store's own currency (currency in shopify_orders). Nothing is converted.
+    count: A whole number of things.
+  join_rules:
+    - shopify_sales joins shopify_orders on order_id. Always do so for sales figures, and keep only in_reports orders.
+    - shopify_sales joins shopify_order_lines on line_id, which is empty for shipping, duties and adjustments.
+    - shopify_order_lines joins shopify_products on product_id, which is empty for custom items and products deleted before the first sync.
+    - shopify_orders joins shopify_customers on customer_id, which is empty for orders without a customer.
+
+time:
+  timezone: Dates (order_date, sale_date) are days in the store's time zone. Timestamps are UTC instants.
+  grain: shopify_sales is the daily series, by sale_date. The other tables have one row per record.
+  partial: Today is always incomplete, and so is anything that changed in Shopify since the last sync.
+
+tables:
+  shopify_orders:
+    db: postgres
+    label: Orders
+    semantic_type: fact
+    grain: one row per order
+    description: Every order with its date, status, channel, shipping country and amounts.
+    freshness: {updates: on_sync, lag: 6h, partial_latest: day}
+    agent_notes: >
+      Keep only rows where in_reports is true: that leaves out deleted orders and, on a live store, test orders.
+      Canceled and unpaid orders stay in, as in Shopify's reports. Count orders by order_date. For sales, returns
+      or taxes use shopify_sales, not the amounts here: these describe the order as a whole, not when money moved.
+    columns:
+      id: {description: "Shopify's id of the order.", unit: id}
+      name: {description: "The order number staff and customers see, such as #1001.", unit: text}
+      customer_id: {description: "The customer who ordered; empty when there is none or customers are not readable.", unit: id}
+      created_at: {description: "When the order was created in Shopify.", unit: timestamp_utc}
+      processed_at: {description: "When the order was placed. Differs from created_at for imported orders.", unit: timestamp_utc}
+      order_date: {description: "The day the order was placed, in the store's time zone.", unit: date}
+      updated_at: {description: "When the order last changed in Shopify.", unit: timestamp_utc}
+      cancelled_at: {description: "When the order was canceled; empty if it was not.", unit: timestamp_utc}
+      financial_status: {description: "Payment status, such as PAID, PENDING, PARTIALLY_REFUNDED or REFUNDED.", unit: text}
+      fulfillment_status: {description: "Delivery status, such as FULFILLED or UNFULFILLED.", unit: text}
+      source: {description: "Shopify's technical name of where the order came from, such as web or pos.", unit: text}
+      channel: {description: "The sales channel or app the order is attributed to.", unit: text}
+      ship_country: {description: "Two-letter country the order ships to; empty when nothing is shipped.", unit: text}
+      currency: {description: "The store's currency; every amount in this row is in it.", unit: text}
+      customer_currency: {description: "The currency the customer saw and paid in.", unit: text}
+      taxes_included: {description: "True when the store's prices include tax.", unit: flag}
+      subtotal: {description: "Price of the items after discounts, when the order was placed.", unit: money_native}
+      discounts: {description: "Total discounts on the order.", unit: money_native}
+      shipping: {description: "Shipping charged.", unit: money_native}
+      tax: {description: "Total tax.", unit: money_native}
+      total: {description: "What the order came to when it was placed.", unit: money_native}
+      refunded: {description: "How much has been refunded so far.", unit: money_native}
+      current_total: {description: "What the order comes to now, after edits, returns and refunds.", unit: money_native}
+      ledger_total: {description: "The sum of the order's entries in shopify_sales; equals current_total when all is well.", unit: money_native}
+      is_test: {description: "True for a test order.", unit: flag}
+      is_deleted: {description: "True when the order no longer exists in Shopify.", unit: flag}
+      in_reports: {description: "True when the order counts in figures. Filter on this.", unit: flag}
+      synced_at: {description: "When the sync that last wrote this row started.", unit: timestamp_utc}
+
+  shopify_order_lines:
+    db: postgres
+    label: Order lines
+    semantic_type: fact
+    grain: one row per line of an order
+    description: The products on each order, with quantity and price.
+    freshness: {updates: on_sync, lag: 6h, partial_latest: day}
+    agent_notes: >
+      Join shopify_orders on order_id and keep only in_reports orders. title, sku and vendor are as they were when
+      the order was placed. For revenue per product join shopify_sales on line_id.
+    columns:
+      id: {description: "Shopify's id of the line.", unit: id}
+      order_id: {description: "The order the line is on.", unit: id}
+      product_id: {description: "The product sold; empty for custom items and deleted products.", unit: id}
+      variant_id: {description: "The variant sold; empty like product_id.", unit: id}
+      title: {description: "The product's name on the order.", unit: text}
+      variant_title: {description: "The variant's name on the order, such as a size.", unit: text}
+      sku: {description: "Stock keeping unit.", unit: text}
+      vendor: {description: "The product's vendor.", unit: text}
+      quantity: {description: "Units ordered.", unit: count}
+      current_quantity: {description: "Units left after removals and returns.", unit: count}
+      unit_price: {description: "Price of one unit before discounts.", unit: money_native}
+      line_total: {description: "quantity times unit_price, before discounts.", unit: money_native}
+      is_gift_card: {description: "True when the line is a gift card, which does not count as a sale.", unit: flag}
+      synced_at: {description: "When the sync that last wrote this row started.", unit: timestamp_utc}
+
+  shopify_sales:
+    db: postgres
+    label: Sales ledger
+    semantic_type: fact
+    grain: one row per ledger entry of an order
+    description: What each order added to or took off sales, and on which day. The source of every sales figure.
+    freshness: {updates: on_sync, lag: 6h, partial_latest: day}
+    agent_notes: >
+      Join shopify_orders on order_id and keep only in_reports orders, then sum a column by sale_date.
+      net_sales = gross_sales - discounts - returns, and total_sales = net_sales + shipping + fees + taxes.
+      returns is positive for money given back. Gift cards and tips have zeros in all of these columns. Average
+      order value is sum(gross_sales - discounts) where action is ORDER, divided by the number of orders.
+      Do not sum total_amount for sales: it includes gift cards and tips.
+    columns:
+      id: {description: "Shopify's id of the entry.", unit: id}
+      order_id: {description: "The order the entry belongs to.", unit: id}
+      line_id: {description: "The order line it is about; empty for shipping, duties and adjustments.", unit: id}
+      happened_at: {description: "When it happened.", unit: timestamp_utc}
+      sale_date: {description: "The day it counts on, in the store's time zone. For the purchase itself, the order's date.", unit: date}
+      action: {description: "ORDER for a purchase, RETURN for a return or removal, UPDATE for a changed price or discount.", unit: text}
+      line_type: {description: "What it is about: PRODUCT, SHIPPING, DUTY, FEE, ADDITIONAL_FEE, TIP, GIFT_CARD, ADJUSTMENT or UNKNOWN.", unit: text}
+      quantity: {description: "Units, negative for a return; empty when units make no sense.", unit: count}
+      gross_sales: {description: "Product price times quantity, before discounts, tax and returns.", unit: money_native}
+      discounts: {description: "Discounts, as a positive amount.", unit: money_native}
+      returns: {description: "Value of returned products, as a positive amount without tax.", unit: money_native}
+      net_sales: {description: "gross_sales less discounts and returns.", unit: money_native}
+      shipping: {description: "Shipping charged, less shipping refunded, without tax.", unit: money_native}
+      fees: {description: "Duties and additional fees, without tax.", unit: money_native}
+      taxes: {description: "Tax on the entry.", unit: money_native}
+      total_sales: {description: "net_sales plus shipping, fees and taxes.", unit: money_native}
+      total_amount: {description: "The entry's amount as Shopify sent it, for every kind of entry.", unit: money_native}
+      synced_at: {description: "When the sync that last wrote this row started.", unit: timestamp_utc}
+
+  shopify_customers:
+    db: postgres
+    label: Customers
+    semantic_type: dimension
+    grain: one row per customer
+    description: Every customer by id, with country, number of orders and amount spent. No personal details.
+    agent_notes: >
+      Leave out rows where is_deleted is true. A customer can have no orders: use order_count above 0 for buyers.
+      order_count and amount_spent are Shopify's own lifetime totals and can cover orders this plugin cannot see.
+    columns:
+      id: {description: "Shopify's id of the customer.", unit: id}
+      created_at: {description: "When the customer was added to the store.", unit: timestamp_utc}
+      updated_at: {description: "When the customer last changed in Shopify.", unit: timestamp_utc}
+      account_state: {description: "ENABLED with an account; DISABLED, INVITED or DECLINED without one.", unit: text}
+      country: {description: "Two-letter country of the default address; empty when there is none.", unit: text}
+      order_count: {description: "Lifetime number of orders, from Shopify.", unit: count}
+      amount_spent: {description: "Lifetime amount spent, from Shopify.", unit: money_native}
+      currency: {description: "The currency of amount_spent.", unit: text}
+      is_deleted: {description: "True when the customer no longer exists in Shopify.", unit: flag}
+      synced_at: {description: "When the sync that last wrote this row started.", unit: timestamp_utc}
+
+  shopify_products:
+    db: postgres
+    label: Products
+    semantic_type: dimension
+    grain: one row per product
+    description: The store's catalogue, with status, type, vendor and stock.
+    agent_notes: >
+      Leave out rows where is_deleted is true. Only products with status ACTIVE are for sale. inventory can be
+      negative when a product is oversold, and means nothing for products whose stock is not tracked.
+    columns:
+      id: {description: "Shopify's id of the product.", unit: id}
+      title: {description: "The product's name.", unit: text}
+      handle: {description: "The product's name in web addresses.", unit: text}
+      vendor: {description: "Who makes or supplies it.", unit: text}
+      product_type: {description: "The store's own category for it.", unit: text}
+      status: {description: "ACTIVE, DRAFT, ARCHIVED or UNLISTED.", unit: text}
+      inventory: {description: "Units in stock over all variants and locations.", unit: count}
+      variant_count: {description: "How many variants it has.", unit: count}
+      created_at: {description: "When the product was created.", unit: timestamp_utc}
+      updated_at: {description: "When the product last changed in Shopify.", unit: timestamp_utc}
+      published_at: {description: "When it was published to the online store; empty if it is not.", unit: timestamp_utc}
+      is_deleted: {description: "True when the product no longer exists in Shopify.", unit: flag}
+      synced_at: {description: "When the sync that last wrote this row started.", unit: timestamp_utc}
+
+  shopify_variants:
+    db: postgres
+    label: Product variants
+    semantic_type: dimension
+    grain: one row per product variant
+    description: The variants of each product, such as sizes and colours, with price and stock.
+    agent_notes: Join shopify_products on product_id, and leave out variants of deleted products.
+    columns:
+      id: {description: "Shopify's id of the variant.", unit: id}
+      product_id: {description: "The product it belongs to.", unit: id}
+      title: {description: "The variant's name.", unit: text}
+      sku: {description: "Stock keeping unit.", unit: text}
+      price: {description: "Current price.", unit: money_native}
+      inventory: {description: "Units in stock over all locations; empty when unknown.", unit: count}
+      synced_at: {description: "When the sync that last wrote this row started.", unit: timestamp_utc}
+
+  shopify_sync_status:
+    db: postgres
+    label: Sync status
+    semantic_type: operational
+    grain: one row per dataset
+    description: How each dataset's last sync went, and its record count against Shopify's own.
+    agent_notes: Look here first when figures seem wrong or old. Not business data.
+    columns:
+      dataset: {description: "orders, customers or products.", unit: text}
+      status: {description: "ok, error, no access or off.", unit: text}
+      message: {description: "What went wrong or what to know, in words.", unit: text}
+      mode: {description: "full when everything was read, incremental when only changes were.", unit: text}
+      rows_read: {description: "Records read in the last run.", unit: count}
+      last_success_at: {description: "When the dataset last synced completely.", unit: timestamp_utc}
+      checked_period: {description: "Which records the two counts cover.", unit: text}
+      shopify_count: {description: "How many Shopify says there are; empty when it was not asked.", unit: count}
+      stored_count: {description: "How many are stored.", unit: count}
+      updated_at: {description: "When this row was written.", unit: timestamp_utc}
+
+  shopify_sync_state:
+    db: postgres
+    label: Sync state
+    semantic_type: operational
+    grain: one row per checkpoint
+    description: The plugin's own bookkeeping, which is the connected store and each dataset's position. Not business data.
+    columns:
+      key: {description: "The checkpoint's name.", unit: text}
+      value: {description: "The checkpoint.", unit: text}
+      updated_at: {description: "When it was written.", unit: timestamp_utc}
+
+rules:
+  in_reports: Every sales or order figure keeps only orders where in_reports is true.
+  dates: Purchases count on the order's date and returns on the day they were processed, so a month's returns can belong to an earlier month's orders.
+  currency: All amounts are in the store's currency. State it with every amount.
+  history: Without the read_all_orders scope the first sync holds only the last 60 days of orders. Check the oldest order_date before comparing longer periods.
+
+glossary:
+  Gross sales:
+    meaning: Product price times quantity, before discounts, tax and returns.
+  Net sales:
+    meaning: Gross sales less discounts and returns, without tax and shipping.
+    synonyms: [revenue, turnover]
+  Total sales:
+    meaning: Net sales plus shipping, duties, fees and taxes.
+  Average order value:
+    meaning: Gross sales less discounts of the purchases themselves, divided by the number of orders.
+    synonyms: [AOV, basket size]
+  Returning customer:
+    meaning: A customer whose order is not their first one stored here.
+    synonyms: [repeat customer]
+
+sensitive:
+  personal: [shopify_customers.id, shopify_orders.customer_id]
+  operational: [shopify_sync_state.value]
+  rule: Customer ids lead to a person for anyone with access to the store. Report counts and totals, not lists of ids.
+
+not_in_this_data:
+  - Customer names, emails, phones and addresses.
+  - Store visits, sessions, abandoned checkouts and conversion rates.
+  - Product costs, profit, payouts and payment fees.
+  - Advertising spend.
+  - Discount code names and the reasons for returns.

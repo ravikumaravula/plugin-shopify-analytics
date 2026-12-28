@@ -1,0 +1,40 @@
+# insights.yaml: cards for NousViz's Insights page. A card with nothing to say
+# returns no rows, so the page is safe before the first sync.
+
+queries:
+  - id: sales_last_week
+    label: Sales in the last 7 full days against the 7 before
+    description: Net sales and orders, in the store's currency.
+    severity: info
+    sql: >
+      SELECT round(sum(s.net_sales) FILTER (WHERE s.sale_date >= CURRENT_DATE - 7), 2) AS net_sales,
+             round(sum(s.net_sales) FILTER (WHERE s.sale_date < CURRENT_DATE - 7), 2) AS net_sales_before,
+             count(DISTINCT o.id) FILTER (WHERE o.order_date >= CURRENT_DATE - 7) AS orders,
+             count(DISTINCT o.id) FILTER (WHERE o.order_date BETWEEN CURRENT_DATE - 14 AND CURRENT_DATE - 8) AS orders_before
+      FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+      WHERE o.in_reports AND s.sale_date BETWEEN CURRENT_DATE - 14 AND CURRENT_DATE - 1
+      HAVING count(*) > 0
+    fallback_empty: true
+
+  - id: sync_problem
+    label: Shopify data is incomplete
+    description: A dataset failed or may not be read. The message says what to do.
+    severity: warning
+    sql: >
+      SELECT dataset, status, message FROM shopify_sync_status
+      WHERE status IN ('error', 'no access') ORDER BY dataset
+    fallback_empty: true
+
+  - id: selling_but_out_of_stock
+    label: Sold this month, now out of stock
+    description: Active products with sales in the last 30 days and nothing left.
+    severity: warning
+    sql: >
+      SELECT p.title AS product, sum(l.current_quantity) AS sold_in_30_days
+      FROM shopify_products p
+      JOIN shopify_order_lines l ON l.product_id = p.id
+      JOIN shopify_orders o ON o.id = l.order_id
+      WHERE NOT p.is_deleted AND p.status = 'ACTIVE' AND p.inventory <= 0
+        AND o.in_reports AND o.order_date > CURRENT_DATE - 30
+      GROUP BY p.id, p.title ORDER BY 2 DESC LIMIT 5
+    fallback_empty: true

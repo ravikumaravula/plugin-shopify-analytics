@@ -1,0 +1,130 @@
+# Sales: the default page. Figures use Shopify's report definitions: a sale
+# counts on the order's day and a return on the day it was processed, in the
+# store's time zone and currency.
+name: overview
+label: Sales
+db_engine: postgres
+refresh_seconds: 300
+
+widgets:
+  - type: kpi
+    position: { row: 1, col: 1, width: 3 }
+    config:
+      label: Net sales (30 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT round(coalesce(sum(s.net_sales), 0), 2) AS value
+        FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+        WHERE o.in_reports AND s.sale_date > CURRENT_DATE - 30
+
+  - type: kpi
+    position: { row: 1, col: 2, width: 3 }
+    config:
+      label: Orders (30 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT count(*) AS value FROM shopify_orders
+        WHERE in_reports AND order_date > CURRENT_DATE - 30
+
+  - type: kpi
+    position: { row: 1, col: 3, width: 3 }
+    config:
+      label: Average order value (30 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT round(coalesce(
+                 (SELECT sum(s.gross_sales - s.discounts)
+                  FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+                  WHERE o.in_reports AND s.action = 'ORDER' AND s.sale_date > CURRENT_DATE - 30)
+                 / nullif((SELECT count(*) FROM shopify_orders
+                           WHERE in_reports AND order_date > CURRENT_DATE - 30), 0), 0), 2) AS value
+
+  - type: kpi
+    position: { row: 1, col: 4, width: 3 }
+    config:
+      label: Returns (30 days)
+      format: number
+      fallback_empty: true
+      custom_sql: >
+        SELECT round(coalesce(sum(s.returns), 0), 2) AS value
+        FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+        WHERE o.in_reports AND s.sale_date > CURRENT_DATE - 30
+
+  - type: line_chart
+    position: { row: 2, col: 1, width: 12 }
+    config:
+      title: Net sales per day (60 days)
+      fallback_empty: true
+      custom_sql: >
+        SELECT to_char(d.day, 'DD Mon') AS day, round(coalesce(sum(t.net_sales), 0), 2) AS net_sales
+        FROM generate_series(CURRENT_DATE - 59, CURRENT_DATE, interval '1 day') AS d(day)
+        LEFT JOIN (SELECT s.sale_date, s.net_sales
+                   FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+                   WHERE o.in_reports AND s.sale_date >= CURRENT_DATE - 59) t ON t.sale_date = d.day::date
+        GROUP BY d.day ORDER BY d.day
+      x: day
+      y: [net_sales]
+      labels: [Net sales]
+
+  - type: bar_chart
+    position: { row: 3, col: 1, width: 6 }
+    config:
+      title: Net sales by channel (90 days)
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(o.channel, o.source, 'Unknown') AS channel, round(sum(s.net_sales), 2) AS net_sales
+        FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+        WHERE o.in_reports AND s.sale_date > CURRENT_DATE - 90
+        GROUP BY 1 ORDER BY 2 DESC LIMIT 8
+      x: channel
+      y: [net_sales]
+      labels: [Net sales]
+
+  - type: bar_chart
+    position: { row: 3, col: 2, width: 6 }
+    config:
+      title: Net sales by shipping country (90 days, top 10)
+      fallback_empty: true
+      custom_sql: >
+        SELECT coalesce(o.ship_country, 'Not shipped') AS country, round(sum(s.net_sales), 2) AS net_sales
+        FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+        WHERE o.in_reports AND s.sale_date > CURRENT_DATE - 90
+        GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+      x: country
+      y: [net_sales]
+      labels: [Net sales]
+
+  - type: table
+    position: { row: 4, col: 1, width: 12 }
+    config:
+      title: Sales by month, to compare with Shopify's "Total sales over time" report
+      fallback_empty: true
+      custom_sql: >
+        SELECT to_char(s.month, 'YYYY-MM') AS month, coalesce(o.orders, 0) AS orders,
+               s.gross_sales, s.discounts, s.returns, s.net_sales, s.shipping, s.fees, s.taxes, s.total_sales,
+               (SELECT value->>'currency' FROM shopify_sync_state WHERE key = 'shop') AS currency
+        FROM (SELECT date_trunc('month', s.sale_date) AS month,
+                     round(sum(s.gross_sales), 2) AS gross_sales, round(sum(s.discounts), 2) AS discounts,
+                     round(sum(s.returns), 2) AS returns, round(sum(s.net_sales), 2) AS net_sales,
+                     round(sum(s.shipping), 2) AS shipping, round(sum(s.fees), 2) AS fees,
+                     round(sum(s.taxes), 2) AS taxes, round(sum(s.total_sales), 2) AS total_sales
+              FROM shopify_sales s JOIN shopify_orders o ON o.id = s.order_id
+              WHERE o.in_reports GROUP BY 1) s
+        LEFT JOIN (SELECT date_trunc('month', order_date) AS month, count(*) AS orders
+                   FROM shopify_orders WHERE in_reports GROUP BY 1) o USING (month)
+        ORDER BY 1 DESC LIMIT 13
+      columns:
+        - { field: month, label: Month }
+        - { field: orders, label: Orders, format: number }
+        - { field: gross_sales, label: Gross sales, format: number }
+        - { field: discounts, label: Discounts, format: number }
+        - { field: returns, label: Returns, format: number }
+        - { field: net_sales, label: Net sales, format: number }
+        - { field: shipping, label: Shipping, format: number }
+        - { field: fees, label: Duties and fees, format: number }
+        - { field: taxes, label: Taxes, format: number }
+        - { field: total_sales, label: Total sales, format: number }
+        - { field: currency, label: Currency }
